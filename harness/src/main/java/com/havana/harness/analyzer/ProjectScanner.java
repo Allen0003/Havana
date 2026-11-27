@@ -35,6 +35,23 @@ public class ProjectScanner {
             "harness"
     );
 
+    // 排除特定檔名（不論位於哪個目錄）
+    private static final Set<String> EXCLUDED_FILENAMES = Set.of(
+            "package-lock.json"
+    );
+
+    /**
+     * Havana 專案根目錄的識別條件：
+     * 必須同時包含 backend、frontend、docs 子目錄以及 spec.md 檔案。
+     * 用來確保掃描範圍嚴格限定在 Havana 專案，不會掃描到外部目錄。
+     */
+    private static final Set<String> REQUIRED_SUBDIRECTORIES = Set.of(
+            "backend",
+            "frontend",
+            "docs"
+    );
+    private static final String REQUIRED_FILE = "spec.md";
+
     public ProjectScanner(Path projectRoot) {
         this.projectRoot = projectRoot.toAbsolutePath().normalize();
     }
@@ -47,6 +64,9 @@ public class ProjectScanner {
             );
         }
 
+        // 驗證這是 Havana 專案根目錄，防止掃描到其他專案
+        validateHavanaProjectRoot();
+
         try (Stream<Path> files = Files.walk(projectRoot)) {
 
             return files
@@ -55,6 +75,32 @@ public class ProjectScanner {
                     .sorted(Comparator.comparing(Path::toString))
                     .map(this::readFile)
                     .collect(Collectors.joining("\n\n"));
+        }
+    }
+
+    /**
+     * 確認 projectRoot 是 Havana 專案根目錄。
+     * 條件：同時包含 backend/、frontend/、docs/ 子目錄，以及 spec.md 檔案。
+     *
+     * @throws IllegalStateException 若 projectRoot 不符合 Havana 專案結構
+     */
+    private void validateHavanaProjectRoot() {
+        for (String subDir : REQUIRED_SUBDIRECTORIES) {
+            Path required = projectRoot.resolve(subDir);
+            if (!Files.isDirectory(required)) {
+                throw new IllegalStateException(
+                        "Not a valid Havana project root (missing directory '"
+                                + subDir + "'): " + projectRoot
+                );
+            }
+        }
+
+        Path specFile = projectRoot.resolve(REQUIRED_FILE);
+        if (!Files.isRegularFile(specFile)) {
+            throw new IllegalStateException(
+                    "Not a valid Havana project root (missing file '"
+                            + REQUIRED_FILE + "'): " + projectRoot
+            );
         }
     }
 
@@ -70,6 +116,11 @@ public class ProjectScanner {
         }
 
         String fileName = path.getFileName().toString();
+
+        // 排除特定檔名
+        if (EXCLUDED_FILENAMES.contains(fileName)) {
+            return false;
+        }
 
         return INCLUDED_EXTENSIONS.stream()
                 .anyMatch(fileName::endsWith);
