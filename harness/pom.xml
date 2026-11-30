@@ -46,6 +46,20 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
             </plugin>
+
+            <!-- 允許從命令列直接執行 HarnessRunner：
+                 mvn exec:java -Dexec.args="M1"
+                 預設 mainClass 指向 HarnessRunner，
+                 可透過 -Dexec.mainClass 覆蓋。
+                 版本 3.1.0 相容 Maven 3.5.0+。 -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.1.0</version>
+                <configuration>
+                    <mainClass>com.havana.harness.HarnessRunner</mainClass>
+                </configuration>
+            </plugin>
         </plugins>
     </build>
 
