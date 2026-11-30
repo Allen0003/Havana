@@ -60,10 +60,12 @@ public class HarnessRunner {
 
             System.out.println("[1/4] 專案根目錄：" + projectRoot);
 
-            // ── 3. 取得 Steering（使用 ContextBuilder）────────────────────────
+            // ── 3. 只取得 Steering 規範（不含整份 tasks.md）─────────────────
+            // 使用 buildSteeringOnly()，避免把 M0～M4 全部任務一起送給 Gemini。
+            // 任務內容改由 MilestoneExtractor 單獨擷取指定 Milestone。
             Path steeringDir = projectRoot.resolve(".kiro").resolve("steering");
             ContextBuilder contextBuilder = new ContextBuilder(steeringDir);
-            String context = contextBuilder.buildContext();
+            String steering = contextBuilder.buildSteeringOnly();
 
             System.out.println("[2/4] Steering 載入完成");
 
@@ -94,10 +96,11 @@ public class HarnessRunner {
 
             GeminiClient geminiClient = new GeminiClient();
 
-            // 組合 Steering context 與 tasks，傳給 TaskAnalyzer
-            String fullTasksWithContext = context + "\n\n" + tasks;
+            // 組合「Steering only」+ 指定 Milestone 任務，傳給 TaskAnalyzer。
+            // 刻意不使用 buildContext()，確保整份 tasks.md 不會混入 prompt。
+            String tasksWithSteering = steering + "\n\n" + tasks;
             TaskAnalyzer analyzer = new TaskAnalyzer(geminiClient);
-            String report = analyzer.analyze(fullTasksWithContext, sourceCode);
+            String report = analyzer.analyze(tasksWithSteering, sourceCode);
 
             // ── 7. 印出分析報告 ────────────────────────────────────────────────
             System.out.println("=".repeat(60));
