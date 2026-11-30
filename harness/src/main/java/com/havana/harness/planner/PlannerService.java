@@ -120,8 +120,13 @@ public class PlannerService {
 
         // 若沒有未完成任務，直接回傳（不呼叫第二次 Gemini）
         if (incomplete.isEmpty()) {
-            report.append("## 所有任務皆已完成\n\n");
-            report.append("目前 Milestone 中沒有需要修改的任務，無需產生修改計畫。\n");
+            if (!needsReview.isEmpty()) {
+                report.append("## 目前沒有可直接產生修改計畫的任務\n\n");
+                report.append("仍有任務需要人工確認，請確認後再決定是否修改。\n");
+            } else {
+                report.append("## 所有任務皆已完成\n\n");
+                report.append("目前 Milestone 中沒有需要修改的任務，無需產生修改計畫。\n");
+            }
             return report.toString();
         }
 

@@ -7,7 +7,6 @@ class AnalysisResultTest {
 
     @Test
     void shouldSeparateTasksByStatus() {
-
         String geminiOutput = """
                 任務 ID：M1-1
                 任務名稱：實作 Tile record
