@@ -156,15 +156,26 @@ public class GameWebSocketController {
 
     /**
      * AI 連鎖行動：若目前輪到 AI 玩家，連續執行直到輪回人類或遊戲結束。
-     * 防死循環保護：最多連續執行 players.size() 次。
+     * 已斷線（connected = false）的玩家會被跳過，其回合直接推進。
+     * 防死循環保護：最多連續執行 players.size() * 2 次。
      */
     private void triggerAiChain(GameRoom room) {
-        int maxChain = room.getPlayers().size();
+        int maxChain = room.getPlayers().size() * 2;
+        boolean skippedDisconnected = false;
 
         for (int i = 0; i < maxChain; i++) {
             if (room.getStatus() != GameStatus.IN_PROGRESS) break;
 
             Player current = room.currentPlayer();
+
+            // 當前玩家已斷線 → 跳過其回合並推進
+            if (!current.isConnected()) {
+                log.info("玩家 [{}] 已斷線，跳過其回合並推進輪次", current.getName());
+                room.advanceTurn();
+                skippedDisconnected = true;
+                continue;
+            }
+
             if (!current.isAi()) break;
 
             try {
@@ -182,12 +193,20 @@ public class GameWebSocketController {
                 Map<String, Integer> scores = room.isTrancado()
                         ? gameEngineService.calculateTrancadoScores(room) : null;
                 broadcastRoomUpdate(room, scores);
+                // AI 行動的廣播已反映最新輪次，清除跳過標記
+                skippedDisconnected = false;
 
             } catch (Exception e) {
                 log.error("AI 行動發生錯誤（playerId={}）", current.getId(), e);
                 sendError(room.getRoomId(), "AI 行動發生錯誤");
                 break;
             }
+        }
+
+        // 因跳過斷線玩家而回合落到人類時，需廣播回合變更
+        // （AI 行動已有各自的廣播，這裡只補跳過情境）
+        if (skippedDisconnected && room.getStatus() == GameStatus.IN_PROGRESS) {
+            broadcastRoomUpdate(room, null);
         }
     }
 

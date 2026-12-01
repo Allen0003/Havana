@@ -130,4 +130,56 @@ public class MatchmakingServiceImpl implements MatchmakingService {
         return roomRepository.findById(roomId)
                 .orElseThrow(() -> new RoomNotFoundException(roomId));
     }
+
+    // ── playerLeavesRoom() ───────────────────────────────────────────────────
+
+    @Override
+    public GameRoom playerLeavesRoom(String roomId, String playerId) {
+        GameRoom room = getRoom(roomId);
+
+        synchronized (room) {
+            Player leaver = room.findPlayer(playerId); // 不存在時拋出 IllegalArgumentException
+            leaver.setConnected(false);
+
+            long connectedHumans = room.getPlayers().stream()
+                    .filter(p -> p.isConnected() && !p.isAi())
+                    .count();
+
+            switch (room.getStatus()) {
+                case WAITING -> {
+                    // 大廳階段：沒有任何人留下 → 刪除房間
+                    if (connectedHumans == 0) {
+                        roomRepository.deleteById(roomId);
+                        return room;
+                    }
+                }
+                case IN_PROGRESS -> {
+                    if (connectedHumans <= 1) {
+                        // 僅剩一位（或零位）人類玩家 → 遊戲結束
+                        room.setStatus(GameStatus.FINISHED);
+                        room.getPlayers().stream()
+                                .filter(p -> p.isConnected() && !p.isAi())
+                                .findFirst()
+                                .ifPresent(p -> room.setWinnerId(p.getId()));
+                    } else if (!room.currentPlayer().isConnected()) {
+                        // 離開者為當前輪次玩家（或當前玩家已斷線）→ 推進到下一位連線玩家
+                        int playerCount = room.getPlayers().size();
+                        for (int i = 0; i < playerCount; i++) {
+                            room.advanceTurn();
+                            if (room.currentPlayer().isConnected()) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                case FINISHED -> {
+                    // 遊戲已結束：僅更新連線狀態
+                }
+            }
+
+            roomRepository.save(room);
+        }
+
+        return room;
+    }
 }

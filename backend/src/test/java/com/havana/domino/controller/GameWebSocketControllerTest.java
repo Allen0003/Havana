@@ -6,14 +6,20 @@ import com.havana.domino.dto.PassMoveRequest;
 import com.havana.domino.dto.PlayMoveRequest;
 import com.havana.domino.model.BoardEnd;
 import com.havana.domino.model.GameStatus;
+import com.havana.domino.model.Player;
 import com.havana.domino.model.Tile;
+import com.havana.domino.repository.GameRoomRepository;
 import com.havana.domino.service.GameEngineService;
 import com.havana.domino.service.MatchmakingService;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.Assumptions;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.messaging.converter.MappingJackson2MessageConverter;
 import org.springframework.messaging.simp.stomp.*;
 import org.springframework.web.socket.client.standard.StandardWebSocketClient;
@@ -52,6 +58,12 @@ class GameWebSocketControllerTest {
 
     @Autowired
     private GameEngineService gameEngineService;
+
+    @Autowired
+    private GameRoomRepository roomRepository;
+
+    @Autowired
+    private TestRestTemplate restTemplate;
 
     @Autowired
     private ObjectMapper objectMapper;
@@ -106,6 +118,29 @@ class GameWebSocketControllerTest {
             @SuppressWarnings("unchecked")
             public void handleFrame(StompHeaders headers, Object payload) {
                 result.complete((Map<String, Object>) payload);
+            }
+        });
+        return result;
+    }
+
+    /** 訂閱房間 topic，回傳收到前 n 筆訊息的 CompletableFuture */
+    private CompletableFuture<List<Map<String, Object>>> subscribeRoomN(
+            StompSession session, String roomId, int n) {
+
+        CompletableFuture<List<Map<String, Object>>> result = new CompletableFuture<>();
+        List<Map<String, Object>> collected = new CopyOnWriteArrayList<>();
+        session.subscribe("/topic/room/" + roomId, new StompFrameHandler() {
+            @Override
+            public Type getPayloadType(StompHeaders headers) {
+                return Map.class;
+            }
+            @Override
+            @SuppressWarnings("unchecked")
+            public void handleFrame(StompHeaders headers, Object payload) {
+                collected.add((Map<String, Object>) payload);
+                if (collected.size() >= n) {
+                    result.complete(collected);
+                }
             }
         });
         return result;
@@ -409,6 +444,95 @@ class GameWebSocketControllerTest {
             assertThat(payload.get("trancado")).isEqualTo(true);
             assertThat(payload.get("trancadoScores")).isNotNull();
             assertThat(payload.get("winnerId")).isNotNull();
+        }
+    }
+
+    @Nested
+    @DisplayName("玩家離開遊戲（M1-10）")
+    class PlayerLeaves {
+
+        @Test
+        @DisplayName("AI 連鎖行動跳過已斷線玩家：斷線 AI 不行動，輪次直接落到其後的玩家")
+        void aiChain_skipsDisconnectedPlayer() throws Exception {
+            // 建立單人房（1 人類 + 3 AI）
+            var room = matchmakingService.createSoloRoom("Alice");
+            String roomId = room.getRoomId();
+            room = matchmakingService.getRoom(roomId);
+
+            // 保證人類先出：把 [9|9] 移到人類手上並設為當前輪次
+            Player human = room.getPlayers().get(0);
+            Tile doubleNine = null;
+            for (var p : room.getPlayers()) {
+                var it = p.getHand().iterator();
+                while (it.hasNext()) {
+                    Tile t = it.next();
+                    if (t.left() == 9 && t.right() == 9) {
+                        doubleNine = t;
+                        it.remove();
+                    }
+                }
+            }
+            assertThat(doubleNine).isNotNull();
+            human.getHand().add(doubleNine);
+            room.setCurrentTurnIndex(0);
+
+            // 將人類的下一位玩家（AI）標記為斷線
+            Player disconnectedAi = room.getPlayers().get(1);
+            disconnectedAi.setConnected(false);
+
+            Player lastAi = room.getPlayers().get(3);
+
+            StompSession session = connect();
+
+            // 收集 3 筆廣播：人類出牌 → ai2 行動 → ai3 行動
+            CompletableFuture<List<Map<String, Object>>> future =
+                    subscribeRoomN(session, roomId, 3);
+
+            sendPlay(session, roomId, human.getId(), doubleNine.id(), BoardEnd.LEFT);
+
+            List<Map<String, Object>> msgs = future.get(10, TimeUnit.SECONDS);
+            assertThat(msgs).hasSize(3);
+
+            // 廣播 0：人類出牌後，輪到斷線 AI 的回合
+            assertThat(msgs.get(0).get("currentTurnPlayerId"))
+                    .isEqualTo(disconnectedAi.getId());
+            // 廣播 1：斷線 AI 被跳過，ai2 行動 → 輪到 ai3
+            assertThat(msgs.get(1).get("currentTurnPlayerId"))
+                    .isEqualTo(lastAi.getId());
+            // 廣播 2：ai3 行動 → 輪回人類
+            assertThat(msgs.get(2).get("currentTurnPlayerId"))
+                    .isEqualTo(human.getId());
+        }
+
+        @Test
+        @DisplayName("人類透過 REST 離開 → 廣播包含 connected=false 與 FINISHED 狀態")
+        void playerLeaves_restEndpoint_broadcastsUpdate() throws Exception {
+            var room = matchmakingService.createSoloRoom("Alice");
+            String roomId = room.getRoomId();
+            Player human = room.getPlayers().get(0);
+
+            StompSession session = connect();
+            CompletableFuture<Map<String, Object>> future = subscribeRoom(session, roomId);
+
+            // 呼叫 REST 端點：DELETE /api/rooms/{roomId}/players/{playerId}
+            ResponseEntity<Void> response = restTemplate.exchange(
+                    "/api/rooms/{roomId}/players/{playerId}",
+                    HttpMethod.DELETE, null, Void.class, roomId, human.getId());
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+
+            Map<String, Object> payload = future.get(TIMEOUT_SEC, TimeUnit.SECONDS);
+
+            assertThat(payload.get("roomId")).isEqualTo(roomId);
+            // 單人房人類離開 → 0 位人類 → FINISHED
+            assertThat(payload.get("status")).isEqualTo("FINISHED");
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> players =
+                    (List<Map<String, Object>>) payload.get("players");
+            Map<String, Object> humanDto = players.stream()
+                    .filter(p -> p.get("id").equals(human.getId()))
+                    .findFirst().orElseThrow();
+            assertThat(humanDto.get("connected")).isEqualTo(false);
         }
     }
 

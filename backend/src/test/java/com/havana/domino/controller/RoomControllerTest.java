@@ -15,6 +15,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.ArrayList;
@@ -23,6 +24,8 @@ import java.util.List;
 import static org.hamcrest.Matchers.*;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -37,6 +40,7 @@ class RoomControllerTest {
     @Autowired MockMvc       mockMvc;
     @Autowired ObjectMapper  objectMapper;
     @MockBean MatchmakingService matchmakingService;
+    @MockBean SimpMessagingTemplate messagingTemplate;
 
     // ── 輔助：建立測試房間物件 ────────────────────────────────────────────────
 
@@ -223,6 +227,63 @@ class RoomControllerTest {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.status").value("IN_PROGRESS"))
                     .andExpect(jsonPath("$.currentTurnPlayerId").isNotEmpty());
+        }
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // DELETE /api/rooms/{roomId}/players/{playerId}
+    // ═════════════════════════════════════════════════════════════════════════
+
+    @Nested
+    @DisplayName("DELETE /api/rooms/{roomId}/players/{playerId}")
+    class PlayerLeaves {
+
+        @Test
+        @DisplayName("正常離開（IN_PROGRESS 房間）→ 204 No Content，並廣播房間更新")
+        void playerLeaves_success_returns204() throws Exception {
+            GameRoom room = buildRoomWith("room-abc", 4, GameStatus.IN_PROGRESS);
+            room.findPlayer("p0").setConnected(false);
+            when(matchmakingService.playerLeavesRoom("room-abc", "p0"))
+                    .thenReturn(room);
+
+            mockMvc.perform(delete("/api/rooms/room-abc/players/p0"))
+                    .andExpect(status().isNoContent());
+        }
+
+        @Test
+        @DisplayName("房間不存在 → 404 Not Found")
+        void playerLeaves_roomNotFound_returns404() throws Exception {
+            when(matchmakingService.playerLeavesRoom(eq("no-room"), anyString()))
+                    .thenThrow(new RoomNotFoundException("no-room"));
+
+            mockMvc.perform(delete("/api/rooms/no-room/players/p1"))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.error").value("ROOM_NOT_FOUND"));
+        }
+
+        @Test
+        @DisplayName("玩家不存在於房間 → 400 Bad Request")
+        void playerLeaves_playerNotFound_returns400() throws Exception {
+            when(matchmakingService.playerLeavesRoom(eq("room-abc"), eq("ghost")))
+                    .thenThrow(new IllegalArgumentException("Player not found: ghost"));
+
+            mockMvc.perform(delete("/api/rooms/room-abc/players/ghost"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").value("INVALID_REQUEST"));
+        }
+
+        @Test
+        @DisplayName("Service 的 playerLeavesRoom 被正確呼叫")
+        void playerLeaves_callsService() throws Exception {
+            GameRoom room = buildWaitingRoom("room-abc", "host-1", "Alice");
+            when(matchmakingService.playerLeavesRoom("room-abc", "host-1"))
+                    .thenReturn(room);
+
+            mockMvc.perform(delete("/api/rooms/room-abc/players/host-1"))
+                    .andExpect(status().isNoContent());
+
+            verify(matchmakingService, times(1))
+                    .playerLeavesRoom("room-abc", "host-1");
         }
     }
 }

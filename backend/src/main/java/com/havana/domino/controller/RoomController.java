@@ -2,11 +2,13 @@ package com.havana.domino.controller;
 
 import com.havana.domino.dto.*;
 import com.havana.domino.model.GameRoom;
+import com.havana.domino.model.GameStatus;
 import com.havana.domino.model.Player;
 import com.havana.domino.service.MatchmakingService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -20,16 +22,22 @@ import java.util.List;
  * POST  /api/rooms/{roomId}/join 加入房間
  * GET   /api/rooms/{roomId}      查詢房間狀態
  * GET   /api/rooms/{roomId}/hand 查詢個人手牌
+ * DELETE /api/rooms/{roomId}/players/{playerId} 玩家離開遊戲
  * </pre>
  */
 @RestController
 @RequestMapping("/api/rooms")
 public class RoomController {
 
-    private final MatchmakingService matchmakingService;
+    private static final String TOPIC_PREFIX = "/topic/room/";
 
-    public RoomController(MatchmakingService matchmakingService) {
+    private final MatchmakingService matchmakingService;
+    private final SimpMessagingTemplate messagingTemplate;
+
+    public RoomController(MatchmakingService matchmakingService,
+                          SimpMessagingTemplate messagingTemplate) {
         this.matchmakingService = matchmakingService;
+        this.messagingTemplate  = messagingTemplate;
     }
 
     /**
@@ -117,5 +125,26 @@ public class RoomController {
                 .map(TileDTO::from)
                 .toList();
         return ResponseEntity.ok(hand);
+    }
+
+    /**
+     * 玩家離開（放棄）遊戲。
+     * 回傳 204 No Content；狀態變更透過 WebSocket 廣播至 /topic/room/{roomId}。
+     * 若房間不存在回 404；玩家不存在於房間回 400。
+     */
+    @DeleteMapping("/{roomId}/players/{playerId}")
+    public ResponseEntity<Void> playerLeaves(
+            @PathVariable String roomId,
+            @PathVariable String playerId) {
+
+        GameRoom room = matchmakingService.playerLeavesRoom(roomId, playerId);
+
+        // WAITING 房間（含被刪除者）沒有遊戲頁面訂閱者，無需廣播
+        if (room.getStatus() != GameStatus.WAITING) {
+            messagingTemplate.convertAndSend(
+                    TOPIC_PREFIX + roomId, GameRoomDTO.from(room));
+        }
+
+        return ResponseEntity.noContent().build();
     }
 }

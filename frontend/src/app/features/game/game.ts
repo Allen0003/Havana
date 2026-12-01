@@ -9,6 +9,7 @@ import { HandComponent } from './hand/hand';
 import { ScoreComponent } from './score/score';
 
 import { WebSocketService } from '../../core/services/web-socket.service';
+import { GameApiService } from '../../core/services/game-api.service';
 import {
   gameRoomSignal,
   localPlayerId,
@@ -44,6 +45,7 @@ import { environment } from '../../../environments/environment';
 })
 export class GameComponent implements OnInit, OnDestroy {
   private ws   = inject(WebSocketService);
+  private gameApi = inject(GameApiService);
   private http = inject(HttpClient);
   private route  = inject(ActivatedRoute);
   private router = inject(Router);
@@ -149,6 +151,19 @@ export class GameComponent implements OnInit, OnDestroy {
   }
 
   onLeave(): void {
+    // 先通知後端玩家離開，再執行本地清理與導航。
+    // 不論 API 呼叫成功或失敗，都會離開，確保使用者體驗不受影響。
+    this.gameApi.playerLeavesRoom(this.currentRoomId, this.playerId).subscribe({
+      error: (err: unknown) => {
+        console.error('Failed to notify backend of leaving room:', err);
+        this.leaveLocally();
+      },
+      complete: () => this.leaveLocally(),
+    });
+  }
+
+  /** 本地清理：斷開 WebSocket 並導回大廳 */
+  private leaveLocally(): void {
     this.ws.disconnect();
     this.router.navigate(['/']);
   }

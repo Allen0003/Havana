@@ -197,4 +197,175 @@ class MatchmakingServiceTest {
                     .isInstanceOf(RoomNotFoundException.class);
         }
     }
+
+    // ─── playerLeavesRoom() ──────────────────────────────────────────────────
+
+    @Nested
+    @DisplayName("playerLeavesRoom()")
+    class PlayerLeavesRoom {
+
+        /** 建立含 4 位連線玩家的 IN_PROGRESS 房間 */
+        private GameRoom stubInProgressRoom() {
+            GameRoom room = GameRoom.builder()
+                    .roomId("room-1")
+                    .players(new ArrayList<>())
+                    .status(GameStatus.IN_PROGRESS)
+                    .build();
+            for (int i = 0; i < 4; i++) {
+                room.getPlayers().add(
+                        Player.builder().id("p" + i).name("Player" + i).build());
+            }
+            when(roomRepository.findById("room-1")).thenReturn(Optional.of(room));
+            return room;
+        }
+
+        /** 建立含 n 位玩家的 WAITING 房間 */
+        private GameRoom stubWaitingRoom(int playerCount) {
+            GameRoom room = GameRoom.builder()
+                    .roomId("room-1")
+                    .players(new ArrayList<>())
+                    .status(GameStatus.WAITING)
+                    .build();
+            for (int i = 0; i < playerCount; i++) {
+                room.getPlayers().add(
+                        Player.builder().id("p" + i).name("Player" + i).build());
+            }
+            when(roomRepository.findById("room-1")).thenReturn(Optional.of(room));
+            return room;
+        }
+
+        @Test
+        @DisplayName("玩家離開後 connected 設為 false，且不移出 players 列表")
+        void marksPlayerDisconnected() {
+            GameRoom room = stubInProgressRoom();
+            GameRoom updated = service.playerLeavesRoom("room-1", "p2");
+
+            assertThat(updated.findPlayer("p2").isConnected()).isFalse();
+            assertThat(updated.getPlayers()).hasSize(4);
+            assertThat(updated.findPlayer("p0").isConnected()).isTrue();
+        }
+
+        @Test
+        @DisplayName("房間不存在 → 拋出 RoomNotFoundException")
+        void roomNotFound_throws() {
+            when(roomRepository.findById("bad-id")).thenReturn(Optional.empty());
+            assertThatThrownBy(() -> service.playerLeavesRoom("bad-id", "p0"))
+                    .isInstanceOf(RoomNotFoundException.class);
+        }
+
+        @Test
+        @DisplayName("玩家不存在於房間 → 拋出 IllegalArgumentException")
+        void playerNotFound_throws() {
+            stubInProgressRoom();
+            assertThatThrownBy(() -> service.playerLeavesRoom("room-1", "ghost"))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("ghost");
+        }
+
+        @Test
+        @DisplayName("WAITING 房間最後一位玩家離開 → 房間被刪除")
+        void lastPlayerInWaitingRoom_deletesRoom() {
+            GameRoom room = stubWaitingRoom(1);
+
+            GameRoom updated = service.playerLeavesRoom("room-1", "p0");
+
+            verify(roomRepository, times(1)).deleteById("room-1");
+            verify(roomRepository, never()).save(any());
+            assertThat(updated.findPlayer("p0").isConnected()).isFalse();
+        }
+
+        @Test
+        @DisplayName("WAITING 房間還有其他玩家 → 房間保留且狀態維持 WAITING")
+        void waitingRoomWithOthers_keepsRoom() {
+            stubWaitingRoom(2);
+
+            GameRoom updated = service.playerLeavesRoom("room-1", "p0");
+
+            verify(roomRepository, never()).deleteById(any());
+            assertThat(updated.getStatus()).isEqualTo(GameStatus.WAITING);
+            assertThat(updated.getPlayers()).hasSize(2);
+        }
+
+        @Test
+        @DisplayName("IN_PROGRESS 房間僅剩一位連線玩家 → 該玩家獲勝，狀態轉為 FINISHED")
+        void onlyOneConnectedPlayerLeft_finishesGame() {
+            GameRoom room = stubInProgressRoom();
+            room.findPlayer("p1").setConnected(false);
+            room.findPlayer("p2").setConnected(false);
+
+            GameRoom updated = service.playerLeavesRoom("room-1", "p3");
+
+            assertThat(updated.getStatus()).isEqualTo(GameStatus.FINISHED);
+            assertThat(updated.getWinnerId()).isEqualTo("p0");
+        }
+
+        @Test
+        @DisplayName("IN_PROGRESS 房間仍有 3 位連線玩家 → 遊戲繼續進行")
+        void multipleConnectedPlayersLeft_continuesGame() {
+            stubInProgressRoom();
+            GameRoom updated = service.playerLeavesRoom("room-1", "p1");
+
+            assertThat(updated.getStatus()).isEqualTo(GameStatus.IN_PROGRESS);
+            assertThat(updated.getWinnerId()).isNull();
+        }
+
+        @Test
+        @DisplayName("當前輪次玩家離開 → 回合推進到下一位連線玩家")
+        void currentPlayerLeaves_advancesTurn() {
+            GameRoom room = stubInProgressRoom();
+            room.setCurrentTurnIndex(1); // 當前輪次 = p1
+
+            GameRoom updated = service.playerLeavesRoom("room-1", "p1");
+
+            assertThat(updated.currentPlayer().getId()).isEqualTo("p2");
+            assertThat(updated.getStatus()).isEqualTo(GameStatus.IN_PROGRESS);
+        }
+
+        @Test
+        @DisplayName("多位玩家已斷線 → 回合連續跳過直到連線玩家")
+        void skipsMultipleDisconnectedPlayers() {
+            GameRoom room = stubInProgressRoom();
+            room.setCurrentTurnIndex(1);       // 當前輪次 = p1
+            room.findPlayer("p2").setConnected(false); // p2 已斷線
+
+            GameRoom updated = service.playerLeavesRoom("room-1", "p1");
+
+            // p1 離開、p2 已斷線 → 回合應落在 p3
+            assertThat(updated.currentPlayer().getId()).isEqualTo("p3");
+        }
+
+        @Test
+        @DisplayName("非當前輪次玩家離開 → 回合不變")
+        void nonCurrentPlayerLeaves_turnUnchanged() {
+            GameRoom room = stubInProgressRoom();
+            room.setCurrentTurnIndex(0); // 當前輪次 = p0（連線中）
+
+            GameRoom updated = service.playerLeavesRoom("room-1", "p2");
+
+            assertThat(updated.currentPlayer().getId()).isEqualTo("p0");
+        }
+
+        @Test
+        @DisplayName("FINISHED 房間玩家離開 → 僅更新連線狀態，不影響勝者")
+        void finishedRoom_onlyUpdatesConnection() {
+            GameRoom room = GameRoom.builder()
+                    .roomId("room-1")
+                    .players(new ArrayList<>())
+                    .status(GameStatus.FINISHED)
+                    .winnerId("p0")
+                    .build();
+            for (int i = 0; i < 2; i++) {
+                room.getPlayers().add(
+                        Player.builder().id("p" + i).name("Player" + i).build());
+            }
+            when(roomRepository.findById("room-1")).thenReturn(Optional.of(room));
+
+            GameRoom updated = service.playerLeavesRoom("room-1", "p1");
+
+            assertThat(updated.getStatus()).isEqualTo(GameStatus.FINISHED);
+            assertThat(updated.getWinnerId()).isEqualTo("p0");
+            assertThat(updated.findPlayer("p1").isConnected()).isFalse();
+            verify(roomRepository, times(1)).save(room);
+        }
+    }
 }

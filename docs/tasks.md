@@ -32,7 +32,7 @@
 | M1-7 | 實作 `GameEngineService.checkWinner()`（手牌清空判斷） | Backend | P0 | 單元測試通過 |
 | M1-8 | 實作 `GameEngineService.isTrancado()` 與 `calculateTrancadoScores()` | Backend | P0 | 單元測試：模擬死局情境，分數計算正確 |
 | M1-9 | 實作 `GameRoomRepository`（`ConcurrentHashMap` CRUD） | Backend | P0 | 編譯通過 |
-
+| M1-10 | 實作玩家放棄遊戲功能（玩家放棄後立即離開遊戲，並更新房間與玩家狀態） | Backend | P1 | 單元測試：玩家放棄後離開遊戲，房間狀態正確更新，其他玩家可正常繼續遊戲 |
 ---
 
 ## Milestone 2 — REST API 與房間管理
