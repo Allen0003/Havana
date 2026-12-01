@@ -10,14 +10,6 @@ import com.havana.harness.context.ContextBuilder;
 import java.io.IOException;
 import java.nio.file.Path;
 
-/**
- * Harness 命令列執行入口。
- *
- * 負責：
- * 1. 解析命令列參數
- * 2. 判斷執行 analyze 或 plan
- * 3. 將 plan 流程交給 Orchestrator
- */
 public class HarnessRunner {
 
     private static final String[] VALID_MILESTONES =
@@ -25,6 +17,7 @@ public class HarnessRunner {
 
     private static final String CMD_ANALYZE = "analyze";
     private static final String CMD_PLAN = "plan";
+    private static final String CMD_EXECUTE = "execute";
 
     public static void main(String[] args) {
 
@@ -36,10 +29,7 @@ public class HarnessRunner {
         String command;
         String milestone;
 
-        // 支援：
-        // M1
-        // analyze M1
-        // plan M1
+        // 支援 M1、analyze M1、plan M1、execute M1
         if (args.length == 1) {
             command = CMD_ANALYZE;
             milestone = args[0].trim();
@@ -62,7 +52,9 @@ public class HarnessRunner {
         }
 
         if (!CMD_ANALYZE.equals(command)
-                && !CMD_PLAN.equals(command)) {
+                && !CMD_PLAN.equals(command)
+                && !CMD_EXECUTE.equals(command)) {
+
             System.err.println("未知的子命令：" + command);
             printUsage();
             return;
@@ -76,7 +68,6 @@ public class HarnessRunner {
         System.out.println();
 
         try {
-            // 假設從 harness/ 目錄執行
             Path projectRoot = Path.of("..")
                     .toAbsolutePath()
                     .normalize();
@@ -85,9 +76,12 @@ public class HarnessRunner {
             System.out.println();
 
             if (CMD_ANALYZE.equals(command)) {
+
                 runAnalyze(projectRoot, milestone);
+
             } else {
-                // plan 流程全部交給 Orchestrator
+
+                // plan / execute 都交給 Orchestrator
                 Orchestrator orchestrator =
                         new Orchestrator(projectRoot);
 
@@ -101,10 +95,9 @@ public class HarnessRunner {
 
         } catch (IllegalStateException e) {
             System.err.println("環境設定錯誤：" + e.getMessage());
-            System.err.println("請確認從 harness/ 目錄執行。");
 
         } catch (IOException e) {
-            System.err.println("檔案讀取失敗：" + e.getMessage());
+            System.err.println("執行或檔案讀取失敗：" + e.getMessage());
 
         } catch (Exception e) {
             System.err.println("執行時發生未預期錯誤：" + e.getMessage());
@@ -112,10 +105,6 @@ public class HarnessRunner {
         }
     }
 
-    /**
-     * analyze 模式：
-     * 分析指定 Milestone 的任務完成狀態。
-     */
     private static void runAnalyze(
             Path projectRoot,
             String milestone) throws Exception {
@@ -146,9 +135,7 @@ public class HarnessRunner {
         System.out.println("原始碼掃描完成，長度："
                 + sourceCode.length());
 
-        System.out.println();
-        System.out.println("正在呼叫 Gemini 分析...");
-        System.out.println();
+        System.out.println("\n正在呼叫 Gemini 分析...\n");
 
         GeminiClient geminiClient = new GeminiClient();
 
@@ -164,10 +151,8 @@ public class HarnessRunner {
         System.out.println("=".repeat(60));
         System.out.println("  分析報告 — Milestone " + milestone);
         System.out.println("=".repeat(60));
-        System.out.println();
         System.out.println(report);
-        System.out.println();
-        System.out.println("分析完成");
+        System.out.println("\n分析完成");
     }
 
     private static void printUsage() {
@@ -179,6 +164,7 @@ public class HarnessRunner {
         System.out.println("  mvn exec:java -Dexec.args=\"M1\"");
         System.out.println("  mvn exec:java -Dexec.args=\"analyze M1\"");
         System.out.println("  mvn exec:java -Dexec.args=\"plan M1\"");
+        System.out.println("  mvn exec:java -Dexec.args=\"execute M1\"");
         System.out.println();
         System.out.println("可用 Milestone：");
 
