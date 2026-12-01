@@ -2,7 +2,6 @@
 package com.havana.harness.verifier;
 
 import com.havana.harness.ai.GeminiClient;
-
 import java.io.IOException;
 
 public class Verifier {

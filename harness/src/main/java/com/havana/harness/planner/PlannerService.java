@@ -141,15 +141,24 @@ public class PlannerService {
         }
         report.append("\n");
 
-        // ── 第四階段：只針對 INCOMPLETE 任務呼叫 Gemini 產生修改計畫 ─────────
-        report.append("## 修改計畫\n\n");
-        report.append("> 以下計畫僅針對 INCOMPLETE 任務，不會修改已完成的功能。\n\n");
-
+        // ── 第四階段：產生修改計畫 ─────────────────────────────
         String changesPlanPrompt = planner.createChangesPlan(
                 steering, sourceCode, incomplete
         );
         String changesPlan = geminiClient.ask(changesPlanPrompt);
+
         report.append(changesPlan);
+
+        // ── 第五階段：Verifier 驗證修改計畫 ────────────────────
+        report.append("\n\n## Verifier 驗證結果\n\n");
+
+        String verification = verifier.verify(
+                milestoneTasks,
+                steering + "\n\n【目前專案原始碼】\n" + sourceCode,
+                changesPlan
+        );
+
+        report.append(verification);
 
         return report.toString();
     }
