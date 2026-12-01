@@ -12,7 +12,9 @@ import java.util.List;
 @Service
 public class PlannerService {
 
-    /** Planner → Verifier 重試上限（含第一次，共最多呼叫 Gemini 2×MAX_RETRIES 次） */
+    /**
+     * Planner → Verifier 重試上限（含第一次，共最多呼叫 Gemini 2×MAX_RETRIES 次）
+     */
     static final int MAX_RETRIES = 3;
 
     private final ContextBuilder contextBuilder;
@@ -84,7 +86,9 @@ public class PlannerService {
 
     // ── 私有報告輔助方法 ──────────────────────────────────────────────────────
 
-    /** 計畫通過驗證時的報告格式 */
+    /**
+     * 計畫通過驗證時的報告格式
+     */
     private static String buildPassReport(
             String plan, String verificationResult, int attemptsPassed) {
 
@@ -98,7 +102,9 @@ public class PlannerService {
                 + verificationResult;
     }
 
-    /** 耗盡重試次數仍未通過時的報告格式，不呼叫 KiroExecutor */
+    /**
+     * 耗盡重試次數仍未通過時的報告格式，不呼叫 KiroExecutor
+     */
     private static String buildFailReport(String finalPlan, String finalVerification) {
         return "【開發計畫】（Verifier 驗證未通過，已停止，不執行 Kiro）\n"
                 + finalPlan
@@ -127,9 +133,9 @@ public class PlannerService {
      * <p>NEEDS_REVIEW 的任務會在報告中單獨列出，標記為需要人工確認，
      * 不會出現在修改計畫中，也不會被視為未完成。
      *
-     * @param steering    Steering 規範（由 ContextBuilder.buildSteeringOnly() 取得）
+     * @param steering       Steering 規範（由 ContextBuilder.buildSteeringOnly() 取得）
      * @param milestoneTasks 指定 Milestone 的任務文字（由 MilestoneExtractor 取得）
-     * @param sourceCode  ProjectScanner 掃描的原始碼
+     * @param sourceCode     ProjectScanner 掃描的原始碼
      * @return Markdown 格式的完整修改計畫報告
      */
     public String planChanges(
@@ -145,9 +151,9 @@ public class PlannerService {
         // ── 第二階段：解析分析結果，分類任務狀態 ────────────────────────────
         AnalysisResult result = AnalysisResult.parse(analysisOutput);
 
-        List<AnalysisResult.TaskResult> incomplete   = result.getIncomplete();
-        List<AnalysisResult.TaskResult> needsReview  = result.getNeedsReview();
-        List<AnalysisResult.TaskResult> completed    = result.getCompleted();
+        List<AnalysisResult.TaskResult> incomplete = result.getIncomplete();
+        List<AnalysisResult.TaskResult> needsReview = result.getNeedsReview();
+        List<AnalysisResult.TaskResult> completed = result.getCompleted();
 
         // ── 第三階段：依結果決定後續動作 ────────────────────────────────────
         StringBuilder report = new StringBuilder();
@@ -162,7 +168,7 @@ public class PlannerService {
             report.append("## 已完成任務（不列入修改計畫）\n\n");
             for (AnalysisResult.TaskResult t : completed) {
                 report.append("- **").append(t.taskId()).append("** ")
-                      .append(t.taskName()).append("\n");
+                        .append(t.taskName()).append("\n");
             }
             report.append("\n");
         }
@@ -173,7 +179,7 @@ public class PlannerService {
             report.append("> 以下任務證據不足，請人工確認後再決定是否納入修改計畫。\n\n");
             for (AnalysisResult.TaskResult t : needsReview) {
                 report.append("- **").append(t.taskId()).append("** ")
-                      .append(t.taskName()).append("\n");
+                        .append(t.taskName()).append("\n");
                 if (!t.reason().isBlank()) {
                     report.append("  - 判斷理由：").append(t.reason()).append("\n");
                 }
@@ -197,31 +203,77 @@ public class PlannerService {
         report.append("## 未完成任務（INCOMPLETE）\n\n");
         for (AnalysisResult.TaskResult t : incomplete) {
             report.append("- **").append(t.taskId()).append("** ")
-                  .append(t.taskName()).append("\n");
+                    .append(t.taskName()).append("\n");
             if (!t.missing().isBlank()) {
                 report.append("  - 尚缺少：").append(t.missing()).append("\n");
             }
         }
         report.append("\n");
 
-        // ── 第四階段：產生修改計畫 ─────────────────────────────
-        String changesPlanPrompt = planner.createChangesPlan(
-                steering, sourceCode, incomplete
-        );
-        String changesPlan = geminiClient.ask(changesPlanPrompt);
+// ── 第四階段：Planner → Verifier 自動修正循環 ──
 
-        report.append(changesPlan);
-
-        // ── 第五階段：Verifier 驗證修改計畫 ────────────────────
-        report.append("\n\n## Verifier 驗證結果\n\n");
-
-        String verification = verifier.verify(
-                milestoneTasks,
-                steering + "\n\n【目前專案原始碼】\n" + sourceCode,
-                changesPlan
+        String currentPlan = geminiClient.ask(
+                planner.createChangesPlan(steering, sourceCode, incomplete)
         );
 
+        String verification = "";
+
+        for (int retry = 0; retry <= MAX_RETRIES; retry++) {
+
+            System.out.println("\n[PlannerService] Verifier 檢查，第 "
+                    + (retry + 1) + " 次");
+
+            // Verifier 檢查目前計畫
+            verification = verifier.verify(
+                    milestoneTasks,
+                    steering + "\n\n【目前專案原始碼】\n" + sourceCode,
+                    currentPlan
+            );
+
+            // PASS：結束循環
+            if (Verifier.isPassed(verification)) {
+
+                System.out.println("[PlannerService] Verifier PASS");
+
+                report.append("\n## 最終開發計畫\n\n");
+                report.append(currentPlan);
+
+                report.append("\n\n## Verifier 驗證結果\n\n");
+                report.append(verification);
+
+                report.append("\n\n【HARNESS_VERIFIER_STATUS: PASS】");
+
+                return report.toString();
+            }
+
+            // FAIL：還有重試機會，就交回 Planner 修正
+            System.out.println("[PlannerService] Verifier FAIL");
+
+            if (retry < MAX_RETRIES) {
+
+                System.out.println("[PlannerService] 將錯誤交回 Planner 修正...");
+
+                String revisionPrompt = planner.createRevisionPlan(
+                        milestoneTasks,
+                        steering + "\n\n【目前專案原始碼】\n" + sourceCode,
+                        currentPlan,
+                        verification
+                );
+
+                currentPlan = geminiClient.ask(revisionPrompt);
+            }
+        }
+
+// 重試耗盡，停止執行
+        report.append("\n## 最終開發計畫\n\n");
+        report.append(currentPlan);
+
+        report.append("\n\n## Verifier 最終驗證結果\n\n");
         report.append(verification);
+
+        report.append("\n\n【HARNESS_VERIFIER_STATUS: FAIL】");
+
+        System.out.println("[PlannerService] 已達重試上限，停止執行");
 
         return report.toString();
     }
