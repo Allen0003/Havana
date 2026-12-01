@@ -20,6 +20,43 @@ public class Planner {
                 """.formatted(requirement, context);
     }
 
+    /**
+     * 組合「修正計畫」Prompt，在 Verifier 回傳 FAIL 後使用。
+     *
+     * <p>把上一次的計畫與 Verifier 指出的具體錯誤原因一起帶入，
+     * 要求 Gemini 針對問題修正，而不是從頭重寫。
+     *
+     * @param requirement       原始需求
+     * @param context           Steering 規範
+     * @param previousPlan      上一次 Gemini 產生的計畫（需要被修正的版本）
+     * @param verifierFeedback  Verifier 回傳的 FAIL 原因
+     * @return 組合好的修正 prompt
+     */
+    public String createRevisionPlan(
+            String requirement,
+            String context,
+            String previousPlan,
+            String verifierFeedback) {
+
+        return """
+                開發需求：
+                %s
+
+                專案開發規範：
+                %s
+
+                【上一版開發計畫（有問題，需要修正）】
+                %s
+
+                【Verifier 指出的問題】
+                %s
+
+                請根據 Verifier 指出的具體問題，修正上一版開發計畫。
+                只修正有問題的部分，不要改動沒有問題的部分。
+                不要產生程式碼，只產生修正後的計畫文字。
+                """.formatted(requirement, context, previousPlan, verifierFeedback);
+    }
+
     // ── 新增方法：針對 INCOMPLETE 任務產生具體修改計畫 prompt ─────────────────
 
     /**

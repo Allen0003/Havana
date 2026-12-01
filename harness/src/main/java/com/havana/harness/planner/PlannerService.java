@@ -12,6 +12,9 @@ import java.util.List;
 @Service
 public class PlannerService {
 
+    /** Planner → Verifier 重試上限（含第一次，共最多呼叫 Gemini 2×MAX_RETRIES 次） */
+    static final int MAX_RETRIES = 3;
+
     private final ContextBuilder contextBuilder;
     private final Planner planner;
     private final GeminiClient geminiClient;
@@ -26,27 +29,87 @@ public class PlannerService {
         this.verifier = new Verifier(geminiClient);
     }
 
-    // ── 原有方法（保留不動） ──────────────────────────────────────────────────
+    // ── 原有方法（加入重試迴圈） ──────────────────────────────────────────────
 
+    /**
+     * 產生開發計畫，並透過 Verifier 自動修正迴圈確保計畫品質。
+     *
+     * <p>流程：
+     * <ol>
+     *   <li>Planner 以 {@link Planner#createPlan} 產生初版計畫</li>
+     *   <li>Verifier 檢查計畫</li>
+     *   <li>若 PASS → 回傳計畫，結束</li>
+     *   <li>若 FAIL → 把錯誤原因交給 {@link Planner#createRevisionPlan}，
+     *       要求 Gemini 針對問題修正，然後再次驗證</li>
+     *   <li>最多重試 {@value #MAX_RETRIES} 次；仍然 FAIL 則回傳最終結果與失敗說明，
+     *       不呼叫 KiroExecutor</li>
+     * </ol>
+     *
+     * @param requirement 使用者需求描述
+     * @return 包含計畫與 Verifier 驗證結果的報告字串
+     */
     public String plan(String requirement) throws IOException {
 
         String context = contextBuilder.buildContext();
 
-        // 第一步：產生開發計畫
-        String plan = geminiClient.ask(
+        // 第一次：產生初版計畫
+        String currentPlan = geminiClient.ask(
                 planner.createPlan(requirement, context)
         );
 
-        // 第二步：檢查開發計畫
-        String verification = verifier.verify(
-                requirement, context, plan
-        );
+        String verificationResult = null;
 
-        return "【開發計畫】\n" + plan
-                + "\n\n【Verifier 檢查結果】\n" + verification;
+        for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+
+            // Verifier 檢查目前計畫
+            verificationResult = verifier.verify(requirement, context, currentPlan);
+
+            if (Verifier.isPassed(verificationResult)) {
+                // PASS：計畫通過，組裝報告後回傳
+                return buildPassReport(currentPlan, verificationResult, attempt);
+            }
+
+            // FAIL：若還有重試機會，把問題交回 Planner 修正
+            if (attempt < MAX_RETRIES) {
+                currentPlan = geminiClient.ask(
+                        planner.createRevisionPlan(
+                                requirement, context, currentPlan, verificationResult)
+                );
+            }
+        }
+
+        // 耗盡重試次數仍 FAIL：回傳最終失敗報告，不呼叫 KiroExecutor
+        return buildFailReport(currentPlan, verificationResult);
     }
 
-    // ── 新增方法：分析 → 過濾 → 產生修改計畫 ─────────────────────────────────
+    // ── 私有報告輔助方法 ──────────────────────────────────────────────────────
+
+    /** 計畫通過驗證時的報告格式 */
+    private static String buildPassReport(
+            String plan, String verificationResult, int attemptsPassed) {
+
+        String retryNote = attemptsPassed == 1
+                ? "（第 1 次即通過）"
+                : "（第 %d 次修正後通過）".formatted(attemptsPassed);
+
+        return "【開發計畫】%s\n".formatted(retryNote)
+                + plan
+                + "\n\n【Verifier 檢查結果】PASS\n"
+                + verificationResult;
+    }
+
+    /** 耗盡重試次數仍未通過時的報告格式，不呼叫 KiroExecutor */
+    private static String buildFailReport(String finalPlan, String finalVerification) {
+        return "【開發計畫】（Verifier 驗證未通過，已停止，不執行 Kiro）\n"
+                + finalPlan
+                + "\n\n【Verifier 最終檢查結果】FAIL（已重試 "
+                + MAX_RETRIES + " 次，仍未通過）\n"
+                + finalVerification;
+    }
+
+    // ── planChanges() ─────────────────────────────────────────────────────────
+
+    // ── planChanges() ─────────────────────────────────────────────────────────
 
     /**
      * 完整執行「分析 → 過濾 → 修改計畫」三階段流程。

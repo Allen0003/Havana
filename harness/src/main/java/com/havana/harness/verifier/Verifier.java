@@ -45,4 +45,26 @@ public class Verifier {
         return geminiClient.ask(prompt);
         //Gemini 回傳檢查結果。
     }
+
+    /**
+     * 判斷 Verifier 回傳的文字是否代表通過驗證。
+     *
+     * <p>Gemini 的回傳格式末尾通常是「PASS」或「FAIL」。
+     * 只要全文包含獨立的 "PASS" 且不包含 "FAIL"，就視為通過。
+     * 若兩者都存在（不預期，但防禦性處理），優先視為 FAIL。
+     *
+     * @param verificationOutput Verifier.verify() 的回傳字串
+     * @return true 表示 PASS；false 表示 FAIL 或無法判斷
+     */
+    public static boolean isPassed(String verificationOutput) {
+        if (verificationOutput == null || verificationOutput.isBlank()) {
+            return false;
+        }
+        // 轉大寫後比對，避免大小寫問題
+        String upper = verificationOutput.toUpperCase();
+        boolean hasFail = upper.contains("FAIL");
+        boolean hasPass = upper.contains("PASS");
+        // FAIL 優先：有 FAIL 就不算過
+        return hasPass && !hasFail;
+    }
 }
