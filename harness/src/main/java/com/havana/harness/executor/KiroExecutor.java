@@ -15,6 +15,7 @@ public class KiroExecutor {
                 "kiro-cli",
                 "chat",
                 "--no-interactive",
+                "--trust-all-tools",
                 task
         );
 
